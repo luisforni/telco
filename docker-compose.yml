@@ -1,0 +1,243 @@
+version: "3.9"
+
+networks:
+  telco:
+    driver: bridge
+
+volumes:
+  kafka-data:
+  redis-data:
+  postgres-data:
+  minio-data:
+  freeswitch-db:
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.3
+    networks: [telco]
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.3
+    networks: [telco]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_HOST://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 6
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 15s
+      retries: 5
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    networks: [telco]
+    depends_on: [kafka]
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+
+  redis:
+    image: redis:7-alpine
+    networks: [telco]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --save 60 1 --loglevel warning
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 3
+
+  postgres:
+    image: postgres:16-alpine
+    networks: [telco]
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: telco_analytics
+      POSTGRES_USER: telco
+      POSTGRES_PASSWORD: telco
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "telco"]
+      interval: 10s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    networks: [telco]
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      retries: 3
+
+  minio-init:
+    image: minio/mc:latest
+    networks: [telco]
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb --ignore-existing local/telco-recordings &&
+        echo 'bucket ready'
+      "
+
+  call-orchestrator:
+    build: ./telco-call-orchestrator
+    networks: [telco]
+    depends_on: [kafka, redis]
+    ports:
+      - "8080:8080"
+      - "50051:50051"
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      REDIS_ADDR: redis:6379
+    restart: unless-stopped
+
+  routing-service:
+    build: ./telco-routing-service
+    networks: [telco]
+    depends_on: [kafka, redis]
+    ports:
+      - "8081:8080"
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      REDIS_ADDR: redis:6379
+    restart: unless-stopped
+
+  recording-service:
+    build: ./telco-recording-service
+    networks: [telco]
+    depends_on: [minio]
+    ports:
+      - "8082:8080"
+    environment:
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: telco-recordings
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      AWS_REGION: us-east-1
+      S3_PATH_STYLE: "true"
+    restart: unless-stopped
+
+  cti-service:
+    build: ./telco-cti-service
+    networks: [telco]
+    depends_on: [kafka]
+    ports:
+      - "8083:8080"
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      CRM_BASE_URL: http://crm-mock:8000
+    restart: unless-stopped
+
+  asr-service:
+    build: ./telco-asr-service
+    networks: [telco]
+    depends_on: [kafka]
+    ports:
+      - "8001:8001"
+    environment:
+      KAFKA_BROKERS: kafka:9092
+      PORT: "8001"
+    restart: unless-stopped
+
+  intelligence-service:
+    build: ./telco-intelligence-service
+    networks: [telco]
+    ports:
+      - "8002:8002"
+    environment:
+      PORT: "8002"
+    restart: unless-stopped
+
+  analytics-service:
+    build: ./telco-analytics-service
+    networks: [telco]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      - "8008:8008"
+    environment:
+      DATABASE_URL: postgresql://telco:telco@postgres:5432/telco_analytics
+      KAFKA_BROKERS: kafka:9092
+      PORT: "8008"
+    restart: unless-stopped
+
+  api-gateway:
+    image: kong:3.5
+    networks: [telco]
+    depends_on: [call-orchestrator, routing-service]
+    ports:
+      - "80:8000"
+      - "8100:8100"
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /etc/kong/kong.yml
+      KONG_PROXY_LISTEN: "0.0.0.0:8000"
+      KONG_ADMIN_LISTEN: "127.0.0.1:8001"
+      KONG_LOG_LEVEL: warn
+      KONG_PLUGINS: "bundled,prometheus"
+    volumes:
+      - ./telco-api-gateway/config/kong.yml:/etc/kong/kong.yml:ro
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.49.1
+    networks: [telco]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./telco-infrastructure/kubernetes/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+
+  grafana:
+    image: grafana/grafana:10.3.1
+    networks: [telco]
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+    depends_on: [prometheus]

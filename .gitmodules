@@ -1,0 +1,30 @@
+[submodule "telco-analytics-service"]
+	path = telco-analytics-service
+	url = https://github.com/luisforni/telco-analytics-service.git
+[submodule "telco-api-gateway"]
+	path = telco-api-gateway
+	url = https://github.com/luisforni/telco-api-gateway.git
+[submodule "telco-asr-service"]
+	path = telco-asr-service
+	url = https://github.com/luisforni/telco-asr-service.git
+[submodule "telco-call-orchestrator"]
+	path = telco-call-orchestrator
+	url = https://github.com/luisforni/telco-call-orchestrator.git
+[submodule "telco-cti-service"]
+	path = telco-cti-service
+	url = https://github.com/luisforni/telco-cti-service.git
+[submodule "telco-infrastructure"]
+	path = telco-infrastructure
+	url = https://github.com/luisforni/telco-infrastructure.git
+[submodule "telco-intelligence-service"]
+	path = telco-intelligence-service
+	url = https://github.com/luisforni/telco-intelligence-service.git
+[submodule "telco-recording-service"]
+	path = telco-recording-service
+	url = https://github.com/luisforni/telco-recording-service.git
+[submodule "telco-routing-service"]
+	path = telco-routing-service
+	url = https://github.com/luisforni/telco-routing-service.git
+[submodule "telco-sip-gateway"]
+	path = telco-sip-gateway
+	url = https://github.com/luisforni/telco-sip-gateway.git
